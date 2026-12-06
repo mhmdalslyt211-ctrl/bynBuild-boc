@@ -1,0 +1,109 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.27.1"
+          channel: stable
+          cache: true
+
+      - name: Generate Android project and remove test folder
+        run: |
+          flutter create --platforms=android --org com.alsalait.photorecovery .
+          rm -rf test
+
+      - name: Configure Android manifest, Gradle SDK, and ABI filters
+        run: |
+          python3 - <<'PYEOF'
+          from pathlib import Path
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          manifest = manifest_path.read_text(encoding="utf-8")
+
+          perms = [
+              '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+              '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
+              '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
+              '<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />',
+              '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />',
+          ]
+
+          if "xmlns:tools=" not in manifest:
+              manifest = manifest.replace(
+                  "<manifest ",
+                  '<manifest xmlns:tools="http://schemas.android.com/tools" ',
+                  1,
+              )
+
+          for line in reversed(perms):
+              tag = line.split('"')[1]
+              if tag not in manifest:
+                  manifest = manifest.replace("<application", f"{line}\n    <application", 1)
+
+          manifest = manifest.replace(
+              'android:label="photo_recovery"',
+              'android:label="مستعيد الصور الذكي"',
+          )
+          manifest = manifest.replace(
+              'android:label="smart_photo_recovery"',
+              'android:label="مستعيد الصور الذكي"',
+          )
+          if 'android:requestLegacyExternalStorage="true"' not in manifest:
+              manifest = manifest.replace(
+                  "<application",
+                  '<application android:requestLegacyExternalStorage="true" android:largeHeap="true"',
+                  1,
+              )
+
+          manifest_path.write_text(manifest, encoding="utf-8")
+
+          gradle_path = Path("android/app/build.gradle")
+          gradle = gradle_path.read_text(encoding="utf-8")
+          gradle = gradle.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
+          gradle = gradle.replace("compileSdk flutter.compileSdkVersion", "compileSdk 35")
+          gradle = gradle.replace("minSdk = flutter.minSdkVersion", "minSdk = 21")
+          gradle = gradle.replace("minSdk flutter.minSdkVersion", "minSdk 21")
+          gradle = gradle.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
+          gradle = gradle.replace("targetSdk flutter.targetSdkVersion", "targetSdk 35")
+
+          abi_block = """
+                  ndk {
+                      abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+                  }
+          """
+
+          if "abiFilters" not in gradle:
+              gradle = gradle.replace("defaultConfig {", f"defaultConfig {{{abi_block}", 1)
+
+          gradle_path.write_text(gradle, encoding="utf-8")
+          PYEOF
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-photo-recovery-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
